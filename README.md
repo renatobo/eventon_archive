@@ -1,8 +1,9 @@
 # EventON Archive
 
 [![WordPress](https://img.shields.io/badge/WordPress-Plugin-21759B?logo=wordpress&logoColor=white)](https://wordpress.org/)
+[![Tested up to](https://img.shields.io/badge/Tested%20up%20to-7.2-21759B?logo=wordpress&logoColor=white)](https://wordpress.org/)
 [![EventON](https://img.shields.io/badge/EventON-Required-1f1f1f)](https://www.myeventon.com/)
-[![PHP](https://img.shields.io/badge/PHP-%3E%3D%208.0-777bb4?logo=php&logoColor=white)](https://www.php.net/)
+[![PHP](https://img.shields.io/badge/PHP-%3E%3D%208.4-777bb4?logo=php&logoColor=white)](https://www.php.net/)
 [![License: GPL v2 or later](https://img.shields.io/badge/License-GPL%20v2%20or%20later-blue.svg)](https://www.gnu.org/licenses/gpl-2.0.html)
 
 A cached, crawlable archive of every published EventON event, grouped by year and month, so past events stop being invisible to search engines.
@@ -31,8 +32,8 @@ This plugin answers the crawler's question instead of the visitor's: one page, o
 
 ## Requirements
 
-- WordPress 6.5+
-- PHP 8.0+
+- WordPress 7.2+
+- PHP 8.4+
 - EventON installed and active
 - ARMember optional. When present, gated events are excluded and counted separately
 
@@ -185,11 +186,15 @@ An event counts toward a family if it has at least one term in that taxonomy, an
 
 Rendered HTML lives in the `eventon_archive_cache` option, **autoload off**, keyed by a hash of the attributes so several variants coexist (capped at 24, raise or lower with `eventon_archive_max_variants`). The cap is 24 rather than a handful because two lists on each event-family hub page is two variants per hub.
 
-Counter tallies are cached alongside the HTML under their own key, hashed from `family` and `show` alone. Every page asking about the same window therefore shares one tally, whatever it does with `limit` or the presentation options.
+Counter tallies are cached alongside the HTML under their own key, hashed from `family`, `venue` and `show` alone. Every page asking about the same window therefore shares one tally, whatever it does with `limit` or the presentation options.
 
 **Only the unfiltered whole-archive view writes the "Events listed" figure** on the settings screen. A `family` or `limit` render describes a subset, and letting it write that figure would leave the screen reporting "5 events" for the entire site.
 
-Rebuilt **daily at 03:20 local**, **five minutes after any event is saved, trashed or deleted** (debounced, so a bulk edit rebuilds once rather than once per post), and **on demand** from Settings → EventON Archive. Cron discards the cache and immediately re-warms the default view, so the first visitor after a rebuild never pays for the query.
+Rebuilt **daily at 03:20 site time** (a schedule created before 1.11.0 keeps its 03:20 UTC slot until the plugin is reactivated), **five minutes after any event is saved, trashed or deleted** (debounced, so a bulk edit rebuilds once rather than once per post), and **on demand** from Settings → EventON Archive. The default query loads 200 event IDs at a time and primes posts, metadata and terms per batch. A failed batch leaves the previous cache intact. Sorting and rendering still require memory proportional to the listed events.
+
+The cached HTML is dropped **immediately**, ahead of that rebuild, whenever something public may have stopped being public: an event is saved (which covers unpublishing, a new password and the ARMember rule box on the event), trashed or deleted; `arm_access_plan`, `arm_protection`, `_onlyloggedin` or `evo_exclude_ev` changes on an event; an event's term assignments really change; or ARMember saves term rules, from its Access Rules screen or anywhere else. The next visitor rebuilds the variant they ask for.
+
+Two limits remain. A page cache in front of WordPress (Breeze, a CDN) keeps serving its own copy until it is purged. A rule changed by a direct database edit or an import that calls no WordPress or ARMember code is not seen: use **Rebuild now**.
 
 ## Filters
 
@@ -209,7 +214,7 @@ Rebuilt **daily at 03:20 local**, **five minutes after any event is saved, trash
 
 **In a Site Editor template or template part a shortcode does not work.** `render_block_core_shortcode()` only calls `wpautop()`; expansion rides on `do_shortcode` hooked to `the_content`, which templates never apply. Use the block there. That is one of the two reasons the block exists, the other being that a shortcode never appears in the inserter.
 
-**Styling.** The markup carries no `wp-block-*` classes. `theme.json` output targets element selectors (`h1, h2, h3 { … }`), so headings inherit the theme's typography without them.
+**Styling.** The archive markup itself carries no `wp-block-*` classes; the block adds only its own wrapper (`wp-block-eventon-archive-archive`). `theme.json` output targets element selectors (`h1, h2, h3 { … }`), so headings inherit the theme's typography without them.
 
 **Stylesheet timing.** Under a block theme the shortcode expands from inside `core/post-content`, long after `wp_enqueue_scripts`, and enqueuing there would defer the CSS to the footer. The plugin checks the queried post on `wp_enqueue_scripts` and enqueues up front, keeping it in `wp_head`.
 

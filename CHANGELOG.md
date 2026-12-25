@@ -4,6 +4,26 @@ All notable changes to EventON Archive. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-25
+
+### Fixed
+
+- Clear the archive when ARMember term rules change. Its Access Rules screen writes with direct SQL and its other term writes use the `arm_term` meta type, and the earlier invalidation saw neither.
+- Treat an event as members-only when a parent of one of its terms is protected, as ARMember does. Applies when DROC Noindex Restricted is not active; that plugin makes the same change.
+- Drop the cached rule data ARMember leaves behind after an Access Rules save, so a site with a persistent object cache rebuilds from the new rules.
+- Clear the archive as soon as an event is unpublished, password protected, excluded from calendars, deleted, or given a membership rule from its edit screen. These waited for the five-minute rebuild, so the title and link stayed public that long.
+- Schedule the daily rebuild at 03:20 site time. It ran at 03:20 UTC. An existing schedule keeps its slot until the plugin is reactivated.
+
+### Changed
+
+- Requires WordPress 7.2 and PHP 8.4. Sites on older versions keep the previous release.
+- Keep the cache when an event save leaves its terms unchanged.
+- Prime posts and terms per batch. A cold rebuild of 200 events dropped from 205 queries to 6 on the integration site.
+- Scan events in batches of 200, preserve the previous archive on failed event queries and invalidate cached HTML and counts on membership changes.
+
+- Declare WordPress 7.2 compatibility.
+- Refresh development tooling and check archive block registration on WordPress 7.2.
+
 ## [1.10.2] - 2026-11-15
 
 ### Changed

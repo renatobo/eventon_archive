@@ -201,7 +201,7 @@ final class BuilderTest extends TestCase {
 	// block.json's RangeControl max of 50 is editor UI and constrains nothing
 	// server-side: core's block-renderer route takes arbitrary attributes from any
 	// edit_posts user, and every distinct limit mints its own cache variant, each
-	// costing a full posts_per_page => -1 query and an option write.
+	// costing a full batched scan and an option write.
 	// -------------------------------------------------------------------------
 
 	public function test_limit_is_clamped_to_the_server_side_maximum(): void {

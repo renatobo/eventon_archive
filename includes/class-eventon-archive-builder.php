@@ -14,6 +14,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class EventON_Archive_Builder {
 
+	private static bool $collection_failed = false;
+
 	/**
 	 * How many rendered variants to keep in the cache option at once.
 	 *
@@ -32,7 +34,7 @@ class EventON_Archive_Builder {
 	 * `block.json`'s RangeControl only pretends to enforce. The block previews
 	 * through core's `/wp/v2/block-renderer/` route, which accepts arbitrary
 	 * attributes from anyone with `edit_posts`, and every distinct `limit` mints
-	 * its own cache variant that costs a full `posts_per_page => -1` query plus an
+	 * its own cache variant that costs a full batched scan plus an
 	 * option write to build. `MAX_CACHED_VARIANTS` caps how much of that is kept,
 	 * not how much of it runs.
 	 *
@@ -409,7 +411,10 @@ class EventON_Archive_Builder {
 		}
 
 		$events = self::collect_events( $atts );
-		$html   = self::build_html( $events, $atts );
+		if ( self::$collection_failed ) {
+			return '';
+		}
+		$html = self::build_html( $events, $atts );
 
 		$cache['entries'][ $signature ] = array(
 			'html'  => $html,
@@ -451,12 +456,15 @@ class EventON_Archive_Builder {
 	 * Deliberately does not enqueue anything: this runs from the settings screen
 	 * and from cron, where there is no page to add a stylesheet to.
 	 *
-	 * @return int Events the rebuilt archive lists.
+	 * @return int Events the rebuilt archive lists, or -1 on query failure.
 	 */
 	public static function rebuild_now() {
 		$atts   = self::normalize_atts( array() );
 		$events = self::collect_events( $atts );
-		$html   = self::build_html( $events, $atts );
+		if ( self::$collection_failed ) {
+			return -1;
+		}
+		$html = self::build_html( $events, $atts );
 		$count  = count( $events );
 
 		// A fresh structure rather than a mutated one, which is what makes this a
@@ -577,6 +585,65 @@ class EventON_Archive_Builder {
 		delete_option( EVENTON_ARCHIVE_CACHE_OPTION );
 	}
 
+	/** @phpstan-impure Reads the most recent database operation. */
+	private static function query_failed(): bool {
+		global $wpdb;
+		return '' !== $wpdb->last_error;
+	}
+
+	/** Yield IDs in bounded batches while preserving explicit query limits.
+	 *
+	 * @param array $args Filtered event query.
+	 * @param bool $terms Whether to prime taxonomy data.
+	 * @return Generator<int,int,mixed,bool>
+	 */
+	private static function event_ids( array $args, bool $terms ) {
+
+		$batch = 200;
+		$paged = -1 === $args['posts_per_page'] && empty( $args['nopaging'] );
+		if ( $paged ) {
+			$args['posts_per_page'] = $batch;
+			$args['offset']         = (int) ( $args['offset'] ?? 0 );
+			$args['cache_results']  = false;
+		}
+		$seen = array();
+		do {
+			$rows = get_posts( $args );
+			if ( self::query_failed() ) {
+				return false;
+			}
+			if ( ! $rows ) {
+				return true;
+			}
+			$ids = array_diff_key( array_fill_keys( $rows, true ), $seen );
+			if ( ! $ids ) {
+				return false;
+			}
+			$seen += $ids;
+			$ids   = array_keys( $ids );
+			// `fields => ids` returns before WP_Query primes anything, and the title,
+			// permalink and password of every event are read below: one query for
+			// the batch instead of one per event. Meta is primed in the same call.
+			_prime_post_caches( $ids, false, true );
+			if ( self::query_failed() ) {
+				return false;
+			}
+			if ( $terms ) {
+				update_object_term_cache( $ids, 'ajde_events' );
+				if ( self::query_failed() ) {
+					return false;
+				}
+			}
+			foreach ( $ids as $id ) {
+				yield (int) $id;
+			}
+			if ( $paged ) {
+				$args['offset'] += count( $rows );
+			}
+		} while ( $paged && count( $rows ) >= $batch );
+		return true;
+	}
+
 	/**
 	 * Collect the events that belong in the archive.
 	 *
@@ -589,6 +656,7 @@ class EventON_Archive_Builder {
 	 * @return array[] List of event rows, sorted.
 	 */
 	public static function collect_events( array $atts ) {
+		self::$collection_failed = false;
 		$all_families = self::event_taxonomies();
 
 		self::$family = array(
@@ -678,23 +746,11 @@ class EventON_Archive_Builder {
 		 */
 		$query_args = apply_filters( 'eventon_archive_query_args', $query_args, $atts );
 
-		$ids = get_posts( $query_args );
+		// The membership check walks every event's terms whenever ARMember is
+		// present, whatever the attributes ask for.
+		$needs_terms = $atts['location'] || $atts['category'] || $atts['counters'] || '' !== $atts['family'] || '' !== $atts['venue']
+			|| function_exists( 'get_arm_term_meta' ) || function_exists( 'droc_noindex_is_arm_restricted' );
 
-		if ( empty( $ids ) ) {
-			return array();
-		}
-
-		// One meta query for the whole set instead of one per event.
-		update_meta_cache( 'post', $ids );
-
-		// Same for terms, but only when something actually needs them. Without
-		// this, get_the_terms() would fire one query per event, so 400 events
-		// with categories on would cost 400 round trips.
-		$needs_terms = $atts['location'] || $atts['category'] || $atts['counters'] || '' !== $atts['family'] || '' !== $atts['venue'];
-
-		if ( $needs_terms ) {
-			update_object_term_cache( $ids, 'ajde_events' );
-		}
 
 		// Resolved once, not once per event.
 		$taxonomies = ( $atts['category'] || $atts['counters'] ) ? $all_families : array();
@@ -709,7 +765,8 @@ class EventON_Archive_Builder {
 		self::$total_in_window    = 0;
 		self::$listed_count       = 0;
 
-		foreach ( $ids as $id ) {
+		$stream = self::event_ids( $query_args, $needs_terms );
+		foreach ( $stream as $id ) {
 			// Dates first, so an event held back for membership is still measured
 			// against the same window as everything else. Counting a 2019
 			// members-only event on a "future only" archive would be nonsense.
@@ -792,6 +849,15 @@ class EventON_Archive_Builder {
 			);
 		}
 
+		if ( ! $stream->getReturn() ) {
+			self::$collection_failed = true;
+			self::$members_only_count = 0;
+			self::$family_totals      = array();
+			self::$total_in_window    = 0;
+			self::$listed_count       = 0;
+			return array();
+		}
+
 		usort(
 			$events,
 			static function ( $a, $b ) use ( $atts ) {
@@ -866,6 +932,9 @@ class EventON_Archive_Builder {
 		);
 
 		$data = self::current_counts();
+		if ( self::$collection_failed ) {
+			return $data;
+		}
 
 		$cache['counts'][ $signature ] = array(
 			'data'  => $data,
@@ -1040,8 +1109,12 @@ class EventON_Archive_Builder {
 			}
 
 			foreach ( $terms as $term ) {
-				if ( get_arm_term_meta( $term->term_id, 'arm_protection', true ) ) {
-					return true;
+				// ARMember gates by the term and every parent above it.
+				$term_ids = array_merge( array( $term->term_id ), get_ancestors( $term->term_id, $taxonomy, 'taxonomy' ) );
+				foreach ( $term_ids as $term_id ) {
+					if ( get_arm_term_meta( $term_id, 'arm_protection', true ) ) {
+						return true;
+					}
 				}
 			}
 		}

@@ -29,7 +29,7 @@ assets/eventon-archive.css                 deliberately thin, no layout opinions
 assets/eventon-archive-counters.js         count-up animation, progressive enhancement only
 ```
 
-Ten shipped files. No npm, no build step, no runtime dependencies. PHP 8.0+, WordPress 6.5+.
+PHP 8.4+, WordPress 7.2+, and EventON. The release has no Composer or npm dependencies and needs no build step.
 
 Composer and `tests/` exist but ship nothing: they hold the PHPStan setup and the constant stubs it needs. See "Verify and Package". Do not add a runtime dependency or a build step without a much better reason than convenience.
 
@@ -42,6 +42,7 @@ node --check blocks/archive/editor.js
 python3 -c "import json; json.load(open('blocks/archive/block.json')); print('ok')"
 
 composer install                                    # first run only
+php wp-cli.phar eval-file tests/archive-integration.php  # disposable WP site only, plugin active; covers every invalidation path and the query count
 composer check                                      # phpstan + phpunit, expect both clean
 
 # Package an explicit file list so development files cannot leak into releases.
@@ -49,16 +50,16 @@ cd ..
 zip eventon_archive-<version>.zip \
   eventon_archive/eventon_archive.php eventon_archive/includes/*.php \
   eventon_archive/blocks/archive/* eventon_archive/assets/* \
-  eventon_archive/README.md eventon_archive/CHANGELOG.md eventon_archive/LICENSE
+  eventon_archive/readme.txt eventon_archive/README.md eventon_archive/CHANGELOG.md eventon_archive/LICENSE
 
-unzip -l eventon_archive-<version>.zip   # expect 13 files, no .git, no vendor, no tests
+unzip -l eventon_archive-<version>.zip   # expect readme.txt and no .git, vendor, or tests
 ```
 
 Renato installs the zip by hand through Plugins → Add New → Upload. There is no deploy step. GitHub CI runs syntax/assets checks and the existing Composer quality gate; see `CI.md`.
 
 **`grep` on this machine is ugrep, and `rg` is installed.** Two things to know before writing a scan: ugrep rejects an unescaped `[` in a pattern (`$_GET[` fails with "mismatched [ ]" — use `-F` or escape it), and zsh expands a bare `--include=*.php` before grep ever sees it, so quote it. `rg` avoids both and is what the `wordpress-skills` files assume.
 
-**The zip must exclude the tooling, and `.git`.** `composer.json`, `phpstan.neon.dist`, `phpunit.xml.dist`, `tests/` and `vendor/` exist only for analysis and tests; `vendor/` alone is ~63 MB. The plugin still has no runtime dependencies and no build step, and nothing under `includes/` or `blocks/` may ever `require` anything from `vendor/`.
+**The zip must exclude the tooling, and `.git`.** `composer.json`, `phpstan.neon.dist`, `phpunit.xml.dist`, `tests/` and `vendor/` exist only for analysis and tests; `vendor/` alone is ~63 MB. The plugin has no Composer runtime dependencies or build step, and nothing under `includes/` or `blocks/` may ever `require` anything from `vendor/`.
 
 The `.git/*` exclusion is not new caution about the tooling: the release command before this shipped the whole repository, 92 files, into every zip. That put the full history on the webserver under `wp-content/plugins/`, readable by anyone who guessed the path. Always run the `unzip -l` line and read it before uploading.
 
@@ -88,7 +89,7 @@ The suite is mutation-checked, not just green. Nine deliberate breakages were ea
 
 Do the string surgery for a mutation inside Python, not through a bash heredoc or `argv`: `\t` passed that way arrives as a literal backslash-t and the replacement silently matches nothing. Assert the pattern was found. And parse PHPUnit output with `--colors=never`, or ANSI codes make `grep -E "^OK"` miss and a red run reads as no output at all.
 
-PHPUnit 12 notes, both of which will bite on a copy-paste from older WordPress projects: `@dataProvider` docblock annotations are gone, use `#[DataProvider]`; `@covers` is now `#[CoversClass]`.
+PHPUnit 13 notes, both of which will bite on a copy-paste from older WordPress projects: `@dataProvider` docblock annotations are gone, use `#[DataProvider]`; `@covers` is now `#[CoversClass]`.
 
 ## Releasing
 
@@ -114,7 +115,7 @@ Name the zip for the version and delete the previous one, so there is never any 
 - **`evcal_srow` is local wall time stored as a UTC timestamp.** EventON does not store an instant. Format it with `gmdate()`. Plain `date()`, or `wp_date()` without an explicit UTC `DateTimeZone`, applies the site offset on top and shifts the printed date: a midnight event lands on the previous day, and a January 1st midnight event lands under the previous **year** heading. `current_time( 'timestamp' )` uses the same wall-as-UTC convention, which is why it is the right thing to compare against for past/future. This was a real bug in 1.0.0.
 - **The taxonomy is the category, not the term.** EventON registers one taxonomy per activated event-type slot: `event_type`, `event_type_2`, `event_type_3`, `event_type_4`. On drocdesmo those are Ride, Bike Night, Track Day and MotoGP Watch Party. Their *terms* are venues and sub-types (Chuckwalla, MotoDoffo, Short ride, Ducati Newport Beach), which mostly duplicate the location column. `event_taxonomies()` discovers the set and takes the display name from each taxonomy's `menu_name` label, which EventON sets to the bare name; `name` is the same string plus " Categories". Version 1.2.0 got this wrong by counting terms inside `event_type` alone.
 - **The window is `show` plus `family`; exclusions sit below it.** `collect_events()` applies the date filter and the family filter first, then tallies `$total_in_window`, `$family_totals` and `$members_only_count`, and only then runs the exclusion check. So members-only events are counted but never listed, and a family-filtered render counts only that family. Moving a tally below the exclusion `continue`, or moving the family check below the tallies, silently changes what the page claims about the club. `$listed_count` is recorded after exclusions but **before** `limit`, because `limit` is a rendering cap and must never reach a figure.
-- **`counts()` hashes only `family` and `show`.** Anything else in the signature would fragment the tally cache for no reason, and putting `limit` in it would let a five-row block report "5 bike nights". `build_counters()` reads `current_counts()` off the statics; the public `counts()` collects (or reads cache) and then does the same, so the strip and `[eventon_archive_count]` cannot disagree. Both go through `counts_signature()`, which `rebuild_now()` also uses to seed a tally from the collection it just ran — change the hash on one side only and the seed is silently orphaned. The tests pin this.
+- **`counts()` hashes only `family`, `venue` and `show`.** Anything else in the signature would fragment the tally cache for no reason, and putting `limit` in it would let a five-row block report "5 bike nights". `build_counters()` reads `current_counts()` off the statics; the public `counts()` collects (or reads cache) and then does the same, so the strip and `[eventon_archive_count]` cannot disagree. Both go through `counts_signature()`, which `rebuild_now()` also uses to seed a tally from the collection it just ran — change the hash on one side only and the seed is silently orphaned. The tests pin this.
 - **Only `is_default_view()` renders may write `$cache['built']` and `$cache['count']`.** Those back "Events listed" on the settings screen, which the verification section below treats as checkable against the whole event set. A filtered or capped variant writing them makes that check lie. Per-variant counts live in `$cache['entries'][$sig]['count']`.
 - **An unknown `family` lists nothing, on purpose.** Falling back to "no filter" would turn one typo in a shortcode into a hub page quietly republishing the entire archive. `build_html()` leaves the reason in an HTML comment instead.
 - **`event_taxonomies()` must not be called at `init`.** EventON registers its `event_type*` taxonomies on `init` too and load order is not guaranteed, so the editor's family list is built on `enqueue_block_editor_assets` instead. `normalize_atts()` does call it, which is safe because rendering only ever happens on `the_content`, long after `init`.
@@ -122,8 +123,9 @@ Name the zip for the version and delete the previous one, so there is never any 
 - **One direct `$wpdb` query exists, in `pages_using_archive()`, and it is deliberate.** `WP_Query`'s `s` matches pages merely *mentioning* the shortcode in prose, and loading every published post to run `has_shortcode()` in PHP does not scale. Both `LIKE` values are literals through `esc_like()` and `prepare()`, `has_shortcode()`/`has_block()` re-check every hit, and it sits behind `manage_options` and a 5-minute transient. Nothing else here should acquire one without the same justification.
 - **The EventON dependency is a runtime check, not a header.** `eventon_archive_has_eventon()` tests `class_exists( 'EventON' ) && function_exists( 'EVO' )` (verified against the plugin source: `includes/class-eventon.php:15` and `eventon.php:39`) and drives an admin notice. It cannot go in `Requires Plugins`: EventON's directory is named `eventON`, and core drops any dependency slug that is not lowercase-and-hyphens. Note this is the *only* thing here allowed to reference `EVO()` — see the next line.
 - **Never collect events through EventON.** `EVO()` and the calendar generator re-apply `evcal_cal_hide_past` and the `evo_settings_query_type` rolling `post_date` window. Use the plain `WP_Query` in `collect_events()`, which is immune to both.
+- **ARMember writes rules behind WordPress's back.** The Access Rules screen uses direct SQL on its own term-meta table (no hook at all), its other term writes go through `update_metadata( 'arm_term', ... )` (fires `*_arm_term_meta`, never `*_term_meta`), and the rule box on an event inserts `arm_access_plan` rows with direct SQL on `save_post` priority 20. Invalidation therefore listens on `*_arm_term_meta`, on `arm_update_access_rules_from_outside` (premium only), on the `wp_ajax_arm_update_access_rules` request (flushing at `shutdown`, because the handler exits and flushing earlier would let a visitor rebuild from the old rules), and on `wp_after_insert_post`, which also drops the event's meta cache. Do not move the event hook back to `save_post_ajde_events`: it runs before ARMember writes.
 - **Exclusions are viewer-independent on purpose.** The cache is built once, often by cron running as an admin, and served to everyone. Anything resembling `current_user_can()` in the exclusion path is a bug: it would leak members-only events into a cache that anonymous visitors read.
-- **The block preview makes the render path reachable with arbitrary attributes at `edit_posts`.** `editor.js` previews through `wp.serverSideRender`, which POSTs to core's `/wp/v2/block-renderer/` route; its permission callback requires `edit_post` on the post, or `edit_posts` with no post context. So the real trust boundary on `$atts` is Contributor, not `manage_options`. `block.json`'s `RangeControl` max of 50 is editor UI and constrains nothing server-side, so `normalize_atts()` clamps it to `MAX_LIMIT` (200, well above the slider's 50) — unclamped, each distinct value mints a cache variant, and every miss costs a full `posts_per_page => -1` query plus an option write. `trim_variants()` caps the option's *size* at 24 entries, not the work.
+- **The block preview makes the render path reachable with arbitrary attributes at `edit_posts`.** `editor.js` previews through `wp.serverSideRender`, which POSTs to core's `/wp/v2/block-renderer/` route; its permission callback requires `edit_post` on the post, or `edit_posts` with no post context. So the real trust boundary on `$atts` is Contributor, not `manage_options`. `block.json`'s `RangeControl` max of 50 is editor UI and constrains nothing server-side, so `normalize_atts()` clamps it to `MAX_LIMIT` (200, well above the slider's 50) — unclamped, each distinct value mints a cache variant, and every miss costs a full batched scan plus an option write. `trim_variants()` caps the option's *size* at 24 entries, not the work.
 - **ARMember checks defer to `droc_noindex_is_arm_restricted()`** when DROC Noindex Restricted is active, so the two plugins cannot drift on what "restricted" means. Keep the fallback in sync with that plugin if its rule changes.
 - **The style handle is registered in `init`, before `register_block_type_from_metadata()`.** `block.json` refers to it by handle (`"style": "eventon-archive"`), not by path. Registering it later means the block silently ships no CSS.
 - **A shortcode is not expanded inside Site Editor templates or template parts.** `render_block_core_shortcode()` only runs `wpautop()`; expansion rides on `do_shortcode` hooked to `the_content`, which templates never apply. The block is the answer there, and that is half of why the block exists (the other half: shortcodes never appear in the inserter).
@@ -167,3 +169,7 @@ Front-end verification needs a cache buster, because the site runs Breeze plus R
 ```bash
 curl -s "https://drocdesmo.com/<archive-page>/?nc=$RANDOM" | grep -c 'eventon-archive__item'
 ```
+
+## Admin entry
+
+Open Settings → EventON Archive or use the Plugins-row Settings link. Verify the archive block with the post editor and Site Editor as well as the frontend.

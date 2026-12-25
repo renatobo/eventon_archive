@@ -93,6 +93,9 @@ class EventON_Archive_Admin {
 		// listed, which is what the notice reports: a rebuild that finds nothing
 		// is the interesting case, and it used to look identical to a good one.
 		$count = EventON_Archive_Builder::rebuild_now();
+		if ( $count < 0 ) {
+			wp_die( esc_html__( 'Archive query failed. The cache was not replaced.', 'eventon_archive' ) );
+		}
 
 		delete_transient( self::USAGE_TRANSIENT );
 
