@@ -1,0 +1,23 @@
+{
+  "main": "eventon_archive.php",
+  "constant": "EVENTON_ARCHIVE_VERSION",
+  "slug": "eventon_archive",
+  "zip": "eventon_archive-{version}.zip",
+  "build": "bash build.sh",
+  "php": "8.4",
+  "gates": [
+    "ci.yml"
+  ],
+  "required": [
+    "includes/class-eventon-archive-builder.php",
+    "includes/class-eventon-archive-admin.php",
+    "blocks/archive/block.json",
+    "blocks/archive/editor.js",
+    "blocks/archive/editor.asset.php",
+    "assets/eventon-archive.css",
+    "assets/eventon-archive-counters.js",
+    "assets/admin.css",
+    "LICENSE"
+  ],
+  "readme": true
+}

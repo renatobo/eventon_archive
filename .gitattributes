@@ -11,3 +11,5 @@
 /CLAUDE.md export-ignore
 /CI.md export-ignore
 /COMPATIBILITY.md export-ignore
+/build.sh export-ignore
+/release-notes export-ignore
