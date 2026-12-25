@@ -29,7 +29,7 @@ assets/eventon-archive.css                 deliberately thin, no layout opinions
 assets/eventon-archive-counters.js         count-up animation, progressive enhancement only
 ```
 
-PHP 8.4+, WordPress 7.2+, and EventON. The release has no Composer or npm dependencies and needs no build step.
+PHP 8.4+, WordPress 7.2+, and EventON. The release has no Composer or npm dependencies and needs no build step: `build.sh` only copies the runtime files and zips them.
 
 Composer and `tests/` exist but ship nothing: they hold the PHPStan setup and the constant stubs it needs. See "Verify and Package". Do not add a runtime dependency or a build step without a much better reason than convenience.
 
@@ -45,23 +45,21 @@ composer install                                    # first run only
 php wp-cli.phar eval-file tests/archive-integration.php  # disposable WP site only, plugin active; covers every invalidation path and the query count
 composer check                                      # phpstan + phpunit, expect both clean
 
-# Package an explicit file list so development files cannot leak into releases.
-cd ..
-zip eventon_archive-<version>.zip \
-  eventon_archive/eventon_archive.php eventon_archive/includes/*.php \
-  eventon_archive/blocks/archive/* eventon_archive/assets/* \
-  eventon_archive/readme.txt eventon_archive/README.md eventon_archive/CHANGELOG.md eventon_archive/LICENSE
+# Package. build.sh copies an explicit file list so development files cannot leak into releases.
+python3 -B -m unittest discover -s .github/tests -v      # release guard tests
+bash build.sh                                            # writes dist/eventon_archive-<version>.zip
+python3 -B .github/scripts/release.py package            # inspects the zip, writes its .sha256
 
-unzip -l eventon_archive-<version>.zip   # expect readme.txt and no .git, vendor, or tests
+unzip -l dist/eventon_archive-<version>.zip   # expect readme.txt and no .git, vendor, or tests
 ```
 
-Renato installs the zip by hand through Plugins → Add New → Upload. There is no deploy step. GitHub CI runs syntax/assets checks and the existing Composer quality gate; see `CI.md`.
+Renato installs the zip by hand through Plugins → Add New → Upload. There is no deploy step. GitHub CI runs syntax/assets checks and the existing Composer quality gate, and publishes the zip when a `release`-labelled PR merges; see `CI.md` and "Releasing".
 
 **`grep` on this machine is ugrep, and `rg` is installed.** Two things to know before writing a scan: ugrep rejects an unescaped `[` in a pattern (`$_GET[` fails with "mismatched [ ]" — use `-F` or escape it), and zsh expands a bare `--include=*.php` before grep ever sees it, so quote it. `rg` avoids both and is what the `wordpress-skills` files assume.
 
 **The zip must exclude the tooling, and `.git`.** `composer.json`, `phpstan.neon.dist`, `phpunit.xml.dist`, `tests/` and `vendor/` exist only for analysis and tests; `vendor/` alone is ~63 MB. The plugin has no Composer runtime dependencies or build step, and nothing under `includes/` or `blocks/` may ever `require` anything from `vendor/`.
 
-The `.git/*` exclusion is not new caution about the tooling: the release command before this shipped the whole repository, 92 files, into every zip. That put the full history on the webserver under `wp-content/plugins/`, readable by anyone who guessed the path. Always run the `unzip -l` line and read it before uploading.
+The `.git/*` exclusion is not new caution about the tooling: the release command before this shipped the whole repository, 92 files, into every zip. That put the full history on the webserver under `wp-content/plugins/`, readable by anyone who guessed the path. `build.sh` copies named files only, and `.github/scripts/release.py` rejects a zip holding dotfiles, `vendor`, `tests` or tooling. A new runtime file or directory must be added to `build.sh`, and to `required` in `.github/release.json` if the plugin cannot run without it, or it silently does not ship.
 
 Notes on the PHPStan setup, all of them things that will look wrong later otherwise:
 
@@ -93,7 +91,7 @@ PHPUnit 13 notes, both of which will bite on a copy-paste from older WordPress p
 
 ## Releasing
 
-**The version lives in two places and both must move together:** the `Version:` header in `eventon_archive.php` and the `EVENTON_ARCHIVE_VERSION` constant right below it. The constant is the cache-buster on every asset, so a stale one serves stale assets after an update.
+**The version lives in three places and all must move together:** the `Version:` header in `eventon_archive.php`, the `EVENTON_ARCHIVE_VERSION` constant right below it, and `Stable tag:` in `readme.txt`. The release guards refuse a mismatch. The constant is the cache-buster on every asset, so a stale one serves stale assets after an update.
 
 It reaches them by two different routes, which matters if either ever stops working:
 
@@ -105,9 +103,19 @@ sed -i '' "s/1\.8\.0/1.9.0/g" eventon_archive.php   # hits both
 grep -n "1\.9\.0" eventon_archive.php               # expect 2 hits
 ```
 
-Name the zip for the version and delete the previous one, so there is never any doubt which file is current.
+**Releases publish from a labelled PR, through `.github/workflows/release.yml`.** Ordinary merges do not publish, and pushing a tag alone does not either.
 
-**Add the release to `CHANGELOG.md` before tagging.** It is user-facing and ships in the zip, and it is the only per-version record that exists: the repository history starts at 1.6.0 as a single squashed commit, so anything not written down there is gone. Keep the `### Security` heading reserved for things a user has to act on, not for hardening.
+1. Bump the three version strings above. Add the release to `CHANGELOG.md` and the `readme.txt` changelog.
+2. Add `release-notes/X.Y.Z.md` with the exact headings `## New Features`, `## Improvements`, `## Bug Fixes`; use `- None.` for an empty section. It becomes the GitHub release text.
+3. Open a PR into `main`, let the checks pass, and apply the **`release`** label before merging. Do not create or push the version tag yourself.
+4. Merge. The workflow verifies the merged PR and its exact merge commit, reruns `ci.yml` and the package checks on it, creates annotated `vX.Y.Z`, and publishes the CI-tested `eventon_archive-X.Y.Z.zip` with its `.sha256`. The release is a draft until both files are uploaded.
+5. Read back the published release and checksum. A green PR is not evidence that publication completed.
+
+If publication fails, run **Release merged PR** by hand from `main` with `pr_number`; the PR must be merged and still carry `release`. Adding the label after the merge does not publish by itself. An existing release or draft is never overwritten, and a published tag is never moved or deleted to retry. A workflow-only PR keeps the version unchanged and stays unlabelled.
+
+Releases up to 1.11.0 were zipped and tagged by hand, with lightweight tags and no release-notes file; leave them as they are.
+
+**Add the release to `CHANGELOG.md` before opening the release PR.** It is user-facing and ships in the zip, and it is the only per-version record that exists: the repository history starts at 1.6.0 as a single squashed commit, so anything not written down there is gone. Keep the `### Security` heading reserved for things a user has to act on, not for hardening.
 
 ## Gotchas
 
